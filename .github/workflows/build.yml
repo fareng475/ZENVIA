@@ -3,13 +3,39 @@ on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS: zenvia
     steps:
       - uses: actions/checkout@v4
-      - run: if [ -f ZENVIA.zip ]; then unzip -o ZENVIA.zip -x '.github/*'; fi
+      - name: Unpack project ZIP
+        run: if [ -f ZENVIA.zip ]; then rm -rf app; unzip -o ZENVIA.zip -x '.github/*'; fi
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.10.2' }
-      - run: gradle assembleRelease
+      - name: Restore signing key (optional)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/zenvia.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/zenvia.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Test and build debug APK
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest assembleDebug --stacktrace 2>&1 | tee build.log
+      - name: Build signed release APK
+        if: env.KEYSTORE_FILE != ''
+        run: |
+          set -o pipefail
+          gradle assembleRelease --stacktrace 2>&1 | tee -a build.log
       - uses: actions/upload-artifact@v4
-        with: { name: ZENVIA-apk, path: app/build/outputs/apk/release/*.apk }
+        with: { name: ZENVIA-apk, path: app/build/outputs/apk/**/*.apk }
+      - name: Show errors
+        if: failure()
+        run: grep -E "^e:|error:|FAILED|What went wrong" -A3 build.log | head -80 || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: build-log, path: build.log }
